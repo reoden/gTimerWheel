@@ -22,21 +22,30 @@ func WithClock(clock Clock) Option {
 	}
 }
 
+func WithTickerMode() Option {
+	return func(tw *TimerWheel) {
+		tw.tickerMode = true
+	}
+}
+
 // TimerWheel is the public API for the hierarchical timing wheel.
 // It manages task scheduling, the polling goroutine, and shutdown.
 type TimerWheel struct {
 	w      *Wheel
 	tick   time.Duration
-	dq     *delayqueue.DelayQueue
+	sched  scheduler
 	clock  Clock
 	wg     sync.WaitGroup
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	tickerMode bool
 }
 
 // NewTimerWheel creates a new TimerWheel with the given tick duration and wheel size.
 // tick is the base time resolution, wheelSize is the number of buckets per wheel.
 // Use WithClock() to provide a custom time source.
+// Use WithTickerMode() to witch from the default delay queue scheduler to a ticker scheduler.
 func NewTimerWheel(tick time.Duration, wheelSize int64, opts ...Option) *TimerWheel {
 	tickMs := int64(tick / time.Millisecond)
 	if tickMs <= 0 {
@@ -55,9 +64,14 @@ func NewTimerWheel(tick time.Duration, wheelSize int64, opts ...Option) *TimerWh
 	for _, opt := range opts {
 		opt(t)
 	}
-	t.dq = delayqueue.New(delayqueue.Clock(t.clock))
 
-	wheel := newWheel(tickMs, wheelSize, t.clock())
+	if t.tickerMode {
+		t.sched = newTickerScheduler(tick, t.clock)
+	} else {
+		t.sched = newDelayQueueScheduler(delayqueue.Clock(t.clock))
+	}
+
+	wheel := newWheel(tickMs, wheelSize, t.clock(), t.sched)
 	t.w = wheel
 
 	return t
@@ -66,7 +80,7 @@ func NewTimerWheel(tick time.Duration, wheelSize int64, opts ...Option) *TimerWh
 // Start starts the timer's polling goroutine.
 func (t *TimerWheel) Start() {
 	t.wg.Go(func() {
-		t.dq.Poll(t.ctx)
+		t.sched.run(t.ctx, t.w, t.addEntry)
 	})
 }
 

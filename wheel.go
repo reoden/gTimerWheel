@@ -2,9 +2,6 @@ package gtimerwheel
 
 import (
 	"sync"
-	"time"
-
-	"github.com/reoden/gTimerWheel/delayqueue"
 )
 
 // TimingWheel is a hierarchical timing wheel.
@@ -17,21 +14,18 @@ type Wheel struct {
 	currentTime int64 // current time truncated to tick boundary
 
 	buckets []*Bucket
-	dq      *delayqueue.DelayQueue
+	sched   scheduler
 
 	overflowWheel *Wheel
 	mu            sync.Mutex
 }
 
-func newWheel(tick int64, wheelSize int64, startMs int64) *Wheel {
+func newWheel(tick int64, wheelSize int64, startMs int64, sched scheduler) *Wheel {
 	buckets := make([]*Bucket, wheelSize)
 	for i := range wheelSize {
 		buckets[i] = newBucket()
 	}
 
-	dq := delayqueue.New(func() int64 {
-		return time.Now().UnixMilli()
-	})
 	curTime := startMs - (startMs % tick) // truncate to tick boundary
 	return &Wheel{
 		tick:        tick,
@@ -39,7 +33,7 @@ func newWheel(tick int64, wheelSize int64, startMs int64) *Wheel {
 		currentTime: curTime,
 		interval:    tick * wheelSize,
 		buckets:     buckets,
-		dq:          dq,
+		sched:       sched,
 	}
 }
 
@@ -67,12 +61,12 @@ func (w *Wheel) add(entry *TimerTaskEntry) bool {
 
 		if bucket.SetExpiration(tickNum * w.tick) {
 			// bucket expiration changed
-			w.dq.Offer(bucket)
+			w.sched.notify(bucket)
 		} else {
 			// bucket already in the delay queue with same expiration
 			// but Poll may be sleeping on a state real-time timer.
 			// wake it to re-evaluate
-			w.dq.Wake()
+			w.sched.wakeup()
 		}
 
 		return true
@@ -80,7 +74,7 @@ func (w *Wheel) add(entry *TimerTaskEntry) bool {
 		w.mu.Lock()
 
 		if w.overflowWheel == nil {
-			w.overflowWheel = newWheel(w.interval, w.wheelSize, w.currentTime)
+			w.overflowWheel = newWheel(w.interval, w.wheelSize, w.currentTime, w.sched)
 		}
 
 		w.mu.Unlock()
@@ -102,5 +96,33 @@ func (w *Wheel) advanceClock(exp int64) {
 
 	if overflow != nil {
 		overflow.advanceClock(w.currentTime)
+	}
+}
+
+// advanceAndFlush advances the clock and flushes all expired buckets at every level.
+// Used by the ticker scheduler.
+func (w *Wheel) advanceAndFlush(now int64, reinsert func(*TimerTaskEntry)) {
+	w.mu.Lock()
+	currentTime := now - (now % w.tick)
+	if currentTime <= w.currentTime {
+		w.mu.Unlock()
+		return
+	}
+	w.currentTime = currentTime
+	w.mu.Unlock()
+
+	for _, bucket := range w.buckets {
+		if exp := bucket.Expiration(); exp != -1 && exp <= currentTime {
+			bucket.Flush(reinsert)
+		}
+	}
+
+	// Propagate to overflow wheel.
+	w.mu.Lock()
+	overflow := w.overflowWheel
+	w.mu.Unlock()
+
+	if overflow != nil {
+		overflow.advanceAndFlush(now, reinsert)
 	}
 }
