@@ -1,0 +1,45 @@
+name: Go CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+
+jobs:
+  test:
+    name: Test and Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.25'
+
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Run gofmt check
+        run: gofmt -w .
+
+      - name: Run tests
+        run: go test ./... -race -v -count=1 -timeout=300s
+
+      - name: Run benchmarks
+        run: go test ./... -run='^$' -bench 'BenchmarkAddAtScale|BenchmarkConcurrentAddCancel|BenchmarkBulkCancel|BenchmarkAddCancel' -benchmem -count=1 -timeout=120s

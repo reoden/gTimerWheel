@@ -34,8 +34,12 @@ func WithMaxWait(maxWait time.Duration) Option {
 }
 
 func New(clock Clock, opts ...Option) *DelayQueue {
-	dq := &DelayQueue{}
-	dq.clock = clock
+	dq := &DelayQueue{
+		// Default maxWait bounds real-time sleep so that clock jumps
+		// are detected even when the earliest item is far in the future.
+		maxWait: time.Second,
+		clock:   clock,
+	}
 	dq.pq = pq.New[Delayed](func(a, b Delayed) bool {
 		return a.Expiration() < b.Expiration()
 	})
