@@ -1,4 +1,4 @@
-package main
+package gtimerwheel
 
 import (
 	"sync"
@@ -14,7 +14,7 @@ type Bucket struct {
 	expiration atomic.Int64
 }
 
-func newBucket(exp int64) *Bucket {
+func newBucket() *Bucket {
 	b := &Bucket{}
 	b.expiration.Store(-1)
 	b.root.nxt = &b.root
